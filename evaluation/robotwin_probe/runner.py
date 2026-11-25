@@ -68,6 +68,9 @@ def worker(a):
     compiler_state = dict(torch=torch.__version__,
                          TORCH_COMPILE_DISABLE=os.environ.get('TORCH_COMPILE_DISABLE'),
                          TORCHDYNAMO_DISABLE=os.environ.get('TORCHDYNAMO_DISABLE'),
+                         TMPDIR=os.environ.get('TMPDIR'),
+                         TORCHINDUCTOR_CACHE_DIR=os.environ.get('TORCHINDUCTOR_CACHE_DIR'),
+                         TRITON_CACHE_DIR=os.environ.get('TRITON_CACHE_DIR'),
                          dynamo_config_disable=repr(torch._dynamo.config.disable),
                          dynamo_suppress_errors=bool(torch._dynamo.config.suppress_errors))
     (a.output/'compiler_environment.json').write_text(json.dumps(compiler_state, indent=2))

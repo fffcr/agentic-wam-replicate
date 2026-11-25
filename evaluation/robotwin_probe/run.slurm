@@ -24,12 +24,20 @@ export HF_HOME=/public/home/terrypei/fcr_ws/AW-0/hf-cache
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 export LD_LIBRARY_PATH="$runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export PYTHONPATH="$repo/src${PYTHONPATH:+:$PYTHONPATH}"
-export TMPDIR="$repo/runs/robotwin_compile/tmp-${SLURM_JOB_ID}"
+# Triton writes/renames/removes temporary files during compilation. Keep these
+# caches on compute-node scratch, not the shared /public/home filesystem.
+export TMPDIR
+TMPDIR="$(mktemp -d "/tmp/terrypei-robotwin-compile-${SLURM_JOB_ID}.XXXXXX")"
 export TORCHINDUCTOR_CACHE_DIR="$TMPDIR/inductor"
+export TRITON_CACHE_DIR="$TMPDIR/triton"
 export TORCHINDUCTOR_COMPILE_THREADS=2
 export RW_PROBE_CAPTURE_DIFFUSION=0
-mkdir -p "$TMPDIR"
+mkdir -p "$TORCHINDUCTOR_CACHE_DIR" "$TRITON_CACHE_DIR"
 hostname
+echo "TMPDIR=$TMPDIR"
+echo "TORCHINDUCTOR_CACHE_DIR=$TORCHINDUCTOR_CACHE_DIR"
+echo "TRITON_CACHE_DIR=$TRITON_CACHE_DIR"
+df -hT "$TMPDIR"
 nvidia-smi
 srun "$runtime/bin/python" -u evaluation/robotwin_probe/runner.py \
   --output "$out" --task "${PROBE_TASK:-click_alarmclock}" \

@@ -22,6 +22,12 @@ real inputs with the original author runner (one clean click_alarmclock episode)
 It records up to two replans with images, state, instruction, qpos and pre-inference
 RNG/history. Diffusion intermediate recording is disabled for this experiment.
 
+TMPDIR, TORCHINDUCTOR_CACHE_DIR and TRITON_CACHE_DIR point into a unique /tmp/
+directory on the compute node, allocated by mktemp. Results and logs still go to
+the project runs/ directory. Paths and df -hT output are printed in the Slurm log;
+the compile worker also saves paths in compiler_environment.json. Scratch caches
+are not copied into the repository and do not reuse previous jobs' cache contents.
+
 The second captured replan is selected if available; otherwise the first. Only a
 compile worker is launched. There is no eager replay baseline or automatic speedup
 comparison. This tests compiled inference on a real observation, not compiled
@@ -112,3 +118,20 @@ retain those checks. No zero-graph samples are accepted as compiled performance.
 
 After syncing the fix, submit the normal Slurm command above. It runs a new
 RoboTwin capture episode before compiled inference and the coarse stage table.
+
+## Job 583340: Triton cache directory cleanup failed
+
+The compile-disable flags were correctly removed and Inductor reached Triton
+kernel compilation. The first failing operation was FileCacheManager.put calling
+os.removedirs on its temporary directory, raising Errno 39 (Directory not empty).
+The cache was under /public/home/.../runs/robotwin_compile/tmp-583340/inductor/.
+This is a filesystem/cache operation failure, not evidence that the shown GELU
+or reduction kernel's arithmetic is unsupported. The preceding complex-operator
+message is a performance warning, not the exception that stopped this run.
+
+The cache/scratch locations are now moved from the shared project tree to /tmp.
+This avoids shared-filesystem temporary-file semantics. It does not establish
+whether the original failure was due to NFS hidden files, concurrency or another
+storage condition; that would require inspecting the failed directory/filesystem.
+No model, Triton package, kernel generation or eager-fallback settings are changed.
+The default submission still reruns the WAM simulation before compilation.
