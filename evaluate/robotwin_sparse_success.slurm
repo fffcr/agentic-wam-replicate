@@ -1,5 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=fcr_svg_success
+#SBATCH --chdir=/public/home/terrypei/fcr_ws
 #SBATCH --partition=gpu
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
