@@ -140,12 +140,14 @@ class PolicyRuntime:
         # compiles the WHOLE per-step core, not just the MoT. Supersedes
         # AGENTICWAM_TORCH_COMPILE for joint-objective checkpoints; do not combine.
         attention_probe = bool(os.environ.get("AGENTICWAM_ATTENTION_PROBE"))
-        self.fast_joint = not attention_probe and os.environ.get("AGENTICWAM_FAST_JOINT", "") not in ("", "0")
+        from agenticwam.models.cosmos_mot.sparse_attention import sparse_active
+        attention_experiment = attention_probe or sparse_active()
+        self.fast_joint = not attention_experiment and os.environ.get("AGENTICWAM_FAST_JOINT", "") not in ("", "0")
         if self.fast_joint:
             from . import fast_joint_infer
             fast_joint_infer.install(self.policy.model)
 
-        self.compile_mode = "" if (self.fast_joint or attention_probe) else os.environ.get("AGENTICWAM_TORCH_COMPILE", "")
+        self.compile_mode = "" if (self.fast_joint or attention_experiment) else os.environ.get("AGENTICWAM_TORCH_COMPILE", "")
         if self.compile_mode:
             # fullgraph verified to hold (profile_cudagraph_test: no graph breaks).
             # Measured +6% end to end -- the MoT's launches shrink, but most of the

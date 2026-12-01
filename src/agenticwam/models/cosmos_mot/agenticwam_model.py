@@ -33,6 +33,7 @@ from agenticwam.utils.logging_config import get_logger
 _VIZ = {"active": False, "done": False, "steps": []}
 from .generic_mot import GenericMoT
 from .attention_probe import VideoAttentionProbe
+from .sparse_attention import attach_sparse_attention
 from .cosmos_video_expert import CosmosVideoExpert
 from .wan_experts import WanActionExpert, WanCodeExpert
 
@@ -920,6 +921,7 @@ class AgenticWAMCosmos(nn.Module):
                                                       device, code_seq_len=0, video_cond_tok=_vct)
                 if attention_probe is not None:
                     attention_probe.attach(video_aux, shape_info, n_cond_lat, step_index, sigma_v, device)
+                attach_sparse_attention(video_aux, shape_info, n_cond_lat, step_index, "video_action")
                 out = self.mot(tokens, aux, mask)
                 # video: UniPC step on the predicted velocity (scheduler converts to x0 via predict_x0);
                 # only generated frames evolve — obs cond frames are re-clamped to the clean latent.
@@ -1248,6 +1250,7 @@ class AgenticWAMCosmos(nn.Module):
                     self._cfg_mode = "normal"
                 if attention_probe is not None:
                     attention_probe.attach(video_aux, shape_info, n_cond_lat, step_index, sigma_v, device)
+                attach_sparse_attention(video_aux, shape_info, n_cond_lat, step_index, "joint")
                 out = self.mot(tokens, aux, mask)
                 if attention_probe is not None:
                     video_aux.pop("attention_probe", None)
@@ -1554,6 +1557,7 @@ class AgenticWAMCosmos(nn.Module):
                                                       code_prefix_len=_cpl)
                 if attention_probe is not None:
                     attention_probe.attach(video_aux, shape_info, n_cond_lat, step_index, sigma_v, device)
+                attach_sparse_attention(video_aux, shape_info, n_cond_lat, step_index, "fixed_code")
                 out = self.mot(tokens, aux, mask)
                 pred_video = self._video_post(out["video"], video_aux, shape_info)
                 if not os.environ.get("AGENTICWAM_ABLATE_FREEZE_VIDEO"):

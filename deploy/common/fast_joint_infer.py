@@ -47,6 +47,9 @@ _EXOTIC_ENV = (
 
 
 def _exotic_mode_active(model) -> bool:
+    from agenticwam.models.cosmos_mot.sparse_attention import sparse_active
+    if sparse_active():
+        return True
     if any(os.environ.get(k) for k in _EXOTIC_ENV):
         return True
     if os.environ.get("AGENTICWAM_REVEAL_ORDER", "confidence") != "confidence":
