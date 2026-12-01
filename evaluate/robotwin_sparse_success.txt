@@ -1,69 +1,65 @@
-AW-0 SVG-style integration: one scene, 20 full episodes
+AW-0 SVG release evaluation (svg-test branch)
 
-Requested evaluation:
-  One Slurm job, one GPU, one task/scene, 20 complete episodes, evaluated serially
-  by the original RoboTwin harness. No dense baseline job, no fixed-pattern
-  ablation job, no array, and no parallel comparison. The default scene is the
-  already validated click_alarmclock / demo_clean, with instruction_type=seen.
-  The evaluator follows its normal episode seed progression from EVAL_SEED=0;
-  this is 20 full task attempts, not 20 inference calls or a partial rollout.
-  Failures count toward the 20; an interrupted run must not be reported as 20.
-  Primary result: successes / 20. No acceptance margin is prescribed.
+Entry: scripts/eval_robotwin_release.py wam -> robotwin/eval/benchmark.py
+       -> robotwin/hybrid_eval/launch.py -> robotwin/eval/run_task.py
+The wrapper does not bypass the internal launch.py; benchmark now owns sharding.
 
-Method:
-  For each batch/head at each layer and denoising step, sample video-query rows,
-  compare spatial/temporal attention outputs to the dense reference using MSE,
-  and apply the chosen pattern to ALL future-video queries for that head.
-  MSE is an internal head-selection criterion, not the evaluation outcome.
-  Chosen outputs replace video query results BEFORE post_attn, affecting later
-  layers, video/action denoising, actions and the complete rollout.
+Default: click_alarmclock / clean, standard plan; episode/shard/seed settings are
+read from configs/robotwin/benchmark.yaml, not copied into the command.
+Current release standard: 100 episodes / 10 shards / seed_base 0 (seeds 0..9).
+One H200, --gpus 0 --per-gpu 1: shards run serially, not a Slurm array.
+This is a task/protocol subset, not a full-suite evaluation or a guarantee of
+matching the paper's exact scenes. Both methods must use identical site assets,
+checkpoint, evaluator versions, task/protocol and plan/overrides for comparison.
+The default 12h allocation may need adjustment after observing runtime.
 
-  Spatial: same-camera whole frames in a centered, boundary-clipped temporal
-  window. Default SPARSE_SPATIAL_FRAMES=1; must be positive and odd.
-  Temporal: same-camera spatial neighborhood in all latent frames INCLUDING
-  the current frame. Default SPARSE_TEMPORAL_RADIUS=1 (up to 3x3 per frame).
-  Both retain all conditioning video keys across cameras and all non-video keys
-  permitted by the original AW-0 joint mask. Conditioning-query and code/action
-  query results use the original dense result. The replacement is attached to
-  all three supported denoising paths, including their CFG branches when used.
-  The separate observation-only code-generation call stays unchanged.
+Cluster workspace defaults to $HOME/fcr_ws; FCR_WS can override it.
+SVG repo: $HOME/fcr_ws/AW-SVG/aw-svg
+Dense repo: $HOME/fcr_ws/AW-0/aw-0
+Python: $HOME/fcr_ws/AW-0/envs-conda-test/bin/python
+SVG adds $HOME/fcr_ws/AW-SVG/envs-conda-svg site-packages/libraries.
+Existing configs/robotwin/site.yaml (or EVAL_SITE) and paths=cluster must already
+be valid on the cluster. Site config also controls child Python/HF cache/assets.
+No site or cluster files are created by this local change.
 
-  This is an AW-0 adaptation of SVG head selection and spatial/temporal masks,
-  not an exact reproduction of SVG's model-specific masks or CUDA kernels.
-  Cross-camera future keys are excluded. Pattern key budgets differ and are
-  recorded in the usage log. No acceleration is implemented or claimed: the
-  original dense calculation remains for non-video outputs and head-selection
-  references. It is not a separate baseline rollout or evaluation job.
-  Earlier probe measurements excluded the current frame from temporal and
-  cannot be treated as results for this current-frame-inclusive intervention.
-
-Checks:
-  Geometry tests run locally without Torch. The numerical CPU tests in
-  scripts/check_sparse_attention.py --require-torch must pass with cluster Torch.
-  They compare sparse outputs to explicit masked softmax on synthetic tensors,
-  verify forbidden original keys remain forbidden, check untouched rows and
-  inputs/RNG, and verify full-window recovery of dense. They do not run RoboTwin
-  control episodes. The Slurm script repeats these small checks before rollout.
-  AGENTICWAM_ATTENTION_PROBE is unset; compile/fast_joint are disabled.
-
-Resources:
-  Original AW-0 Python, shared original HF cache/checkpoints and cuRobo are reused.
-  SVG source and SVG site-packages are explicitly on PYTHONPATH.
-  HF_ENDPOINT=https://hf-mirror.com; existing model resources load offline.
-  Slurm name: fcr_svg_success. Unique per-job policy alias and output paths.
-
-Submit on cluster AFTER syncing code and passing the numerical CPU tests:
+Manually on cluster, after syncing this branch's files:
   repo="$HOME/fcr_ws/AW-SVG/aw-svg"
+  EVAL_DRY_RUN=1 bash "$repo/evaluate/robotwin_sparse_success.slurm"
+Check preview: 10 jobs, 100 episodes, clean, first seeds 0,1,2.
+Dry-run resolves local assets and prints the plan; it does not run the simulator
+or numerical tests. benchmark.py prints only the first three shard commands.
+
   mkdir -p "$repo/runs/sparse_success/logs"
-  sbatch --output="$repo/runs/sparse_success/logs/%j.out" --error="$repo/runs/sparse_success/logs/%j.err" "$repo/evaluate/robotwin_sparse_success.slurm"
+  sbatch --chdir="$HOME/fcr_ws" --output="$repo/runs/sparse_success/logs/%j.out" --error="$repo/runs/sparse_success/logs/%j.err" "$repo/evaluate/robotwin_sparse_success.slurm"
 
-Optional configuration before submission:
-  EVAL_TASK=another_task EVAL_SEED=0 sbatch ...
-  SPARSE_SPATIAL_FRAMES=3 SPARSE_TEMPORAL_RADIUS=2 sbatch ...
-  No --array. Episode count is fixed to 20 in the script.
+Optional settings (use the SAME evaluation settings for the dense script):
+  EVAL_TASKS=task_a,task_b     # actual names from benchmark.yaml
+  EVAL_PROTOCOLS=clean,randomized
+  EVAL_PLAN=smoke            # 1 episode, only a pipeline check
+  EVAL_EPISODES=20           # overrides total per task/protocol; not release default
+  EVAL_SHARDS=10             # override shard count; changes scene allocation
+  EVAL_CKPT=/absolute/path/to/checkpoint.pt
+  EVAL_SITE=/absolute/path/to/site.yaml
+  EVAL_PATHS=cluster
+  SPARSE_SPATIAL_FRAMES=3 SPARSE_TEMPORAL_RADIUS=2  # SVG only, changes method
+Do not set EVAL_SEED: benchmark assigns seed_base + shard index from the plan.
+No --array. Add --time=... to sbatch only after choosing an appropriate limit.
 
-Completion checks:
-  The script requires a nonempty usage log with actual sparse output changes,
-  successful evaluator exit status, and run_meta.json reporting total=20.
-  It prints SVG_COMPLETE_20_EPISODES: successes/20 and the metadata path.
-  A process crash or missing episode count is reported as an error, not success.
+SVG intervention is unchanged: adaptive per-head spatial/temporal output
+replacement; retains conditioning keys, original permitted non-video keys,
+and original dense output for non-video queries. Temporal includes current frame.
+Default spatial_frames=1, temporal_radius=1, sample_rows=24, query_chunk=128,
+sparse_seed=0, dense_steps=0, dense_layers=0. This is correctness-first and retains
+dense computation; it implements no sparse CUDA kernel and claims no speedup.
+Probe is unset, fast_joint and compile disabled, deploy dtype bf16.
+CPU numerical checks run before rollout. Final audit requires all manifest shards
+to finish with rc=0 and their full requested episode counts, plus nonempty actual
+SVG output replacements. A partial report is not accepted as a complete run.
+
+Results: evaluate_results/robotwin_benchmark/svg_release_<job_id>/
+  manifest.json, logs/, report.md, report.csv, summary.json
+Per-shard run_meta.json locations are in manifest.json jobs[].results_dir.
+Usage audit: runs/sparse_success/usage_<job_id>.jsonl
+Success markers: SPARSE_REPLACEMENT_AUDIT_OK and RELEASE_ALL_SHARDS_COMPLETE.
+Baseline main script: evaluate/robotwin_baseline_release.slurm
+Baseline results use dense_release_<job_id>; defaults and completion audit match.
