@@ -99,6 +99,7 @@ class GenericMoT(nn.Module):
             raise ValueError(f"Missing expert tokens for {missing}")
 
         tokens = dict(tokens)
+        attention_probe = aux["video"].get("attention_probe")
         for layer_idx in range(self.num_layers):
             q_chunks, k_chunks, v_chunks, states, seq_lens = [], [], [], {}, []
             for name in self.expert_order:
@@ -121,6 +122,13 @@ class GenericMoT(nn.Module):
                 )
 
             mixed = self._mixed_attention(q_cat, k_cat, v_cat, attention_mask)
+
+            if attention_probe is not None:
+                spans, offset = {}, 0
+                for name, length in zip(self.expert_order, seq_lens):
+                    spans[name] = (offset, offset + length)
+                    offset += length
+                attention_probe(layer_idx, q_cat, k_cat, v_cat, attention_mask, spans, self.num_heads)
 
             start = 0
             for name, slen in zip(self.expert_order, seq_lens):

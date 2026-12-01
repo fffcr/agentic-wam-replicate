@@ -32,6 +32,7 @@ from agenticwam.utils.logging_config import get_logger
 
 _VIZ = {"active": False, "done": False, "steps": []}
 from .generic_mot import GenericMoT
+from .attention_probe import VideoAttentionProbe
 from .cosmos_video_expert import CosmosVideoExpert
 from .wan_experts import WanActionExpert, WanCodeExpert
 
@@ -896,6 +897,7 @@ class AgenticWAMCosmos(nn.Module):
                 num_inference_steps, device, cdt, shift_override=sigma_shift)
 
             # 4. JOINT denoise: video (UniPC) + action co-evolve; the action attends to the FULL video
+            attention_probe = VideoAttentionProbe.from_env(len(ts_a), "video_action")
             for step_index, (t_a, d_a) in enumerate(zip(ts_a, deltas_a)):
                 sigma_v = self.video_scheduler.sigmas[step_index].to(device=device, dtype=cdt)
                 ts_v = self.video_scheduler.timesteps[step_index]
@@ -916,6 +918,8 @@ class AgenticWAMCosmos(nn.Module):
                 _vct = None
                 mask = self._build_mot_attention_mask(video_tokens.shape[1], action_pre["tokens"].shape[1],
                                                       device, code_seq_len=0, video_cond_tok=_vct)
+                if attention_probe is not None:
+                    attention_probe.attach(video_aux, shape_info, n_cond_lat, step_index, sigma_v, device)
                 out = self.mot(tokens, aux, mask)
                 # video: UniPC step on the predicted velocity (scheduler converts to x0 via predict_x0);
                 # only generated frames evolve — obs cond frames are re-clamped to the clean latent.
@@ -929,6 +933,8 @@ class AgenticWAMCosmos(nn.Module):
                 # action: its own scheduler step
                 pred_action = self.action_expert.post_dit(out["action"], action_pre)
                 latents_action = self.action_scheduler.step(pred_action, d_a, latents_action)
+            if attention_probe is not None:
+                attention_probe.write()
             action_out = latents_action[0].detach().float().cpu()
             if return_video:
                 # decode the model's IMAGINED future video (the WAM rollout) for visualization
@@ -1183,6 +1189,7 @@ class AgenticWAMCosmos(nn.Module):
             ts_a, deltas_a = self.action_scheduler.build_inference_schedule(
                 num_inference_steps, device, cdt, shift_override=sigma_shift)
             T = len(ts_a)
+            attention_probe = VideoAttentionProbe.from_env(T, "joint")
             # Compositional CFG (inference side; pairs with train-time AGENTICWAM_CFG_DROPOUT):
             #   pred = full + wc*(full - nocode) + wv*(full - novid)
             # Only branches the dropout actually trained: nocode = ALL-<MASK> code canvas
@@ -1239,7 +1246,11 @@ class AgenticWAMCosmos(nn.Module):
                     mask_nv = self._build_mot_attention_mask(video_tokens.shape[1], action_pre["tokens"].shape[1],
                                                              device, code_seq_len=code_ids.shape[1] + _cpl, video_cond_tok=_vct, code_prefix_len=_cpx)
                     self._cfg_mode = "normal"
+                if attention_probe is not None:
+                    attention_probe.attach(video_aux, shape_info, n_cond_lat, step_index, sigma_v, device)
                 out = self.mot(tokens, aux, mask)
+                if attention_probe is not None:
+                    video_aux.pop("attention_probe", None)
                 pred_video = self._video_post(out["video"], video_aux, shape_info)
                 if not os.environ.get("AGENTICWAM_ABLATE_FREEZE_VIDEO"):
                     res = self.video_scheduler.step(pred_video, ts_v, latents_video, step_index)
@@ -1384,6 +1395,8 @@ class AgenticWAMCosmos(nn.Module):
                                 code_ids[0, masked[:k]] = tok[:k].to(code_ids.dtype)
             if _stage_timer is not None:
                 _stage_timer("denoising", False)
+            if attention_probe is not None:
+                attention_probe.write()
             if _viz_on:
                 _VIZ["steps"].append([int(x) for x in code_ids[0].tolist()])   # final state
                 import json as _json
@@ -1516,6 +1529,7 @@ class AgenticWAMCosmos(nn.Module):
             self.video_scheduler.set_timesteps(num_inference_steps, device=device)
             ts_a, deltas_a = self.action_scheduler.build_inference_schedule(
                 num_inference_steps, device, cdt, shift_override=sigma_shift)
+            attention_probe = VideoAttentionProbe.from_env(len(ts_a), "fixed_code")
             for step_index, (t_a, d_a) in enumerate(zip(ts_a, deltas_a)):
                 sigma_v = self.video_scheduler.sigmas[step_index].to(device=device, dtype=cdt)
                 ts_v = self.video_scheduler.timesteps[step_index]
@@ -1538,6 +1552,8 @@ class AgenticWAMCosmos(nn.Module):
                 mask = self._build_mot_attention_mask(video_tokens.shape[1], action_pre["tokens"].shape[1],
                                                       device, code_seq_len + _cpl, video_cond_tok=_vct,
                                                       code_prefix_len=_cpl)
+                if attention_probe is not None:
+                    attention_probe.attach(video_aux, shape_info, n_cond_lat, step_index, sigma_v, device)
                 out = self.mot(tokens, aux, mask)
                 pred_video = self._video_post(out["video"], video_aux, shape_info)
                 if not os.environ.get("AGENTICWAM_ABLATE_FREEZE_VIDEO"):
@@ -1548,6 +1564,8 @@ class AgenticWAMCosmos(nn.Module):
                     latents_video[:, :, d0:d0 + n_cond_lat] = obs_latents[:, :, s0:s0 + n_cond_lat]
                 pred_action = self.action_expert.post_dit(out["action"], action_pre)
                 latents_action = self.action_scheduler.step(pred_action, d_a, latents_action)
+            if attention_probe is not None:
+                attention_probe.write()
             action_out = latents_action[0].detach().float().cpu()
             if return_video:
                 gen_video = self._decode_video_latents(latents_video).detach().float().cpu()
