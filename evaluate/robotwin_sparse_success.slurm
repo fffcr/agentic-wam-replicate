@@ -40,6 +40,11 @@ fi
 export AGENTICWAM_SPARSE_ATTENTION=adaptive
 export AGENTICWAM_SPARSE_SPATIAL_FRAMES="${SPARSE_SPATIAL_FRAMES:-1}"
 export AGENTICWAM_SPARSE_TEMPORAL_RADIUS="${SPARSE_TEMPORAL_RADIUS:-1}"
+export AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA="${SPARSE_KEEP_CROSS_CAMERA:-1}"
+case "$AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA" in
+    0|1) ;;
+    *) echo 'SPARSE_KEEP_CROSS_CAMERA must be 0 or 1' >&2; exit 2 ;;
+esac
 export AGENTICWAM_SPARSE_TEMPORAL_EXCLUDE_CURRENT=0
 export AGENTICWAM_SPARSE_SAMPLE_ROWS=24 AGENTICWAM_SPARSE_QUERY_CHUNK=128
 export AGENTICWAM_SPARSE_SEED=0 AGENTICWAM_SPARSE_DENSE_STEPS=0 AGENTICWAM_SPARSE_DENSE_LAYERS=0
@@ -77,6 +82,10 @@ if [ "$dry_run" = 1 ]; then args+=(--dry-run); fi
 # --launch-args must be last. Keep the original cluster Hydra path selection.
 args+=(--launch-args --extra "paths=${EVAL_PATHS:-cluster}" "EVALUATION.policy_name=$policy")
 echo "REPO=$repo SITE=$AGENTICWAM_HYBRID_SITE NAME=$name MODE=adaptive"
+echo "MASK_VERSION=cross_camera_v2 KEEP_CROSS_CAMERA=$AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA"
+if [ "$AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA" = 1 ]; then
+    echo 'Cross-camera keys are retained. For 3 latent frames with 1 conditioned frame, S3 spatial is dense-equivalent.'
+fi
 echo "TASKS=$tasks PROTOCOLS=$protocols PLAN=$plan GPU=0 PER_GPU=1"
 echo "BENCHMARK_DIR=$repo/evaluate_results/robotwin_benchmark/$name"
 # Show resolved assets: launch.py can override HF_HOME and the Python via site.yaml.
@@ -143,15 +152,33 @@ for (task, protocol), (success, total, shards) in sorted(cells.items()):
     print(f'COMPLETE_TASK_RESULT: {task}/{protocol} {success}/{total} => {success/total:.1%}; {shards} shards')
 path = Path(os.environ['AGENTICWAM_SPARSE_LOG'])
 assert path.is_file(), 'Missing sparse usage audit'
-calls = changed = 0
+calls = changed = sparsified_heads = selected_heads = 0
+retained = 0.0
+keep_cross_camera = os.environ['AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA'] == '1'
 for line in path.open():
     row = json.loads(line)
     assert row['mode'] == 'adaptive', row
+    assert row['mask_version'] == 'cross_camera_v2', 'Mixed or outdated mask audit'
+    assert row['keep_cross_camera'] == keep_cross_camera, 'Cross-camera policy mismatch'
     if row.get('replaced_queries', 0):
         calls += 1
         changed += row['max_output_change'] > 0
-assert calls and changed, 'No actual sparse output replacement observed'
-print('SPARSE_REPLACEMENT_AUDIT_OK:', calls, 'calls;', changed, 'changed')
+        n, sparse = row['selected_heads'], row['sparsified_heads']
+        fraction = row['selected_video_key_fraction']
+        assert 0 <= sparse <= n and n > 0, row
+        assert 0 < fraction <= 1, row
+        assert sparse > 0 or fraction == 1.0, row
+        selected_heads += n
+        sparsified_heads += sparse
+        retained += n * fraction
+assert calls, 'No attention output replacement calls observed'
+print('SELECTED_SPARSE_HEADS:', sparsified_heads, '/', selected_heads)
+print('MEAN_SELECTED_VIDEO_KEY_FRACTION:', retained / selected_heads)
+if sparsified_heads:
+    assert changed, 'Sparse heads selected but no actual output change observed'
+    print('SPARSE_REPLACEMENT_AUDIT_OK:', calls, 'calls;', changed, 'changed')
+else:
+    print('DENSE_EQUIVALENT_SELECTION: all selected masks retain every video key; do not report as sparse success or speedup')
 print('RELEASE_ALL_SHARDS_COMPLETE:', folder / 'manifest.json')
 print('REPORT:', folder / 'report.md')
 AUDIT

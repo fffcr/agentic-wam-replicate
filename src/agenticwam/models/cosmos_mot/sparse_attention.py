@@ -13,13 +13,16 @@ import numpy as np
 
 
 def video_masks(cameras, frames, height, width, conditioned, spatial_frames=1,
-                temporal_radius=1, exclude_current=False):
+                temporal_radius=1, exclude_current=False, keep_cross_camera=True):
     """Return video-local future query indices and two [Q, video_keys] masks.
 
     Spatial is a centered temporal window of whole same-camera frames, clipped
     at the ends. Temporal uses a square spatial neighborhood in every same-camera
     frame, including the current frame unless the explicit ablation excludes it.
-    Both always retain conditioning frames from every camera.
+    Both always retain conditioning frames from every camera. By default, all
+    cross-camera keys are retained too: only same-camera future connections are
+    sparsified. keep_cross_camera=False reproduces the earlier camera-isolated
+    masks for ablation comparisons.
     """
     if min(cameras, frames, height, width) < 1 or not 0 <= conditioned <= frames:
         raise ValueError("Invalid video geometry")
@@ -39,6 +42,9 @@ def video_masks(cameras, frames, height, width, conditioned, spatial_frames=1,
     if exclude_current:
         temporal &= frame[queries, None] != frame
     temporal = sink | temporal
+    if keep_cross_camera:
+        spatial |= ~same_camera
+        temporal |= ~same_camera
     return queries, spatial, temporal
 
 
@@ -70,9 +76,13 @@ class SparseVideoAttention:
         if exclude not in ("0", "1"):
             raise ValueError("AGENTICWAM_SPARSE_TEMPORAL_EXCLUDE_CURRENT must be 0 or 1")
         self.exclude_current = exclude == "1"
+        cross_camera = os.environ.get("AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA", "1")
+        if cross_camera not in ("0", "1"):
+            raise ValueError("AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA must be 0 or 1")
+        self.keep_cross_camera = cross_camera == "1"
         self.queries, spatial, temporal = video_masks(
             cameras, frames, height, width, conditioned, self.spatial_frames,
-            self.temporal_radius, self.exclude_current)
+            self.temporal_radius, self.exclude_current, self.keep_cross_camera)
         self.masks = {"spatial": spatial, "temporal": temporal}
         self.sample_rows = int(os.environ.get("AGENTICWAM_SPARSE_SAMPLE_ROWS", "24"))
         self.chunk = int(os.environ.get("AGENTICWAM_SPARSE_QUERY_CHUNK", "128"))
@@ -91,6 +101,7 @@ class SparseVideoAttention:
             output = Path(output)
             output.parent.mkdir(parents=True, exist_ok=True)
             row = dict(mode=self.mode, step=self.step, inference_path=self.path,
+                       mask_version="cross_camera_v2", keep_cross_camera=self.keep_cross_camera,
                        spatial_frames=self.spatial_frames, temporal_radius=self.temporal_radius,
                        temporal_exclude_current=self.exclude_current, **self.geometry, **record)
             with output.open("a", encoding="utf-8") as stream:
@@ -156,10 +167,17 @@ class SparseVideoAttention:
         changed = (sparse_output.float() - dense_output.index_select(1, ids).float()).abs()
         if not bool(torch.isfinite(sparse_output).all()):
             raise ValueError("Non-finite sparse attention output")
+        head_patterns = selection.tolist()
+        fractions = {n: float(m.mean()) for n, m in self.masks.items()}
+        selected_fractions = np.where(np.asarray(head_patterns) == 0,
+                                      fractions["spatial"], fractions["temporal"])
         self._log(layer=layer, replaced_queries=len(self.queries), dense_warmup=False,
-                  expert_spans=spans, head_patterns=selection.tolist(),
+                  expert_spans=spans, head_patterns=head_patterns,
                   pattern_mapping={"0": "spatial", "1": "temporal"},
-                  video_key_fractions={n: float(m.mean()) for n, m in self.masks.items()},
+                  video_key_fractions=fractions,
+                  selected_video_key_fraction=float(selected_fractions.mean()),
+                  sparsified_heads=int((selected_fractions < 1.0).sum()),
+                  selected_heads=int(selected_fractions.size),
                   max_output_change=float(changed.max()),
                   selection_mse=mse.tolist() if mse is not None else None)
         return result

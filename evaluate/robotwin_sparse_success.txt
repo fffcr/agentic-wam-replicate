@@ -42,24 +42,47 @@ Optional settings (use the SAME evaluation settings for the dense script):
   EVAL_SITE=/absolute/path/to/site.yaml
   EVAL_PATHS=cluster
   SPARSE_SPATIAL_FRAMES=3 SPARSE_TEMPORAL_RADIUS=2  # SVG only, changes method
+  SPARSE_KEEP_CROSS_CAMERA=1 # default: retain cross-camera keys; 0 reproduces old masks
 Do not set EVAL_SEED: benchmark assigns seed_base + shard index from the plan.
 No --array. Add --time=... to sbatch only after choosing an appropriate limit.
 
-SVG intervention is unchanged: adaptive per-head spatial/temporal output
-replacement; retains conditioning keys, original permitted non-video keys,
-and original dense output for non-video queries. Temporal includes current frame.
+SVG intervention: adaptive per-head spatial/temporal output replacement.
+Mask version cross_camera_v2 retains ALL cross-camera video keys by default;
+only same-camera future connections are sparsified. All conditioning keys and
+original permitted non-video keys remain; originally forbidden non-video keys
+stay forbidden. Original dense output is retained for non-video/conditioning
+queries. Temporal radius is a spatial neighborhood in every latent frame,
+including the current frame, NOT a temporal frame radius.
+Set SPARSE_KEEP_CROSS_CAMERA=0 to reproduce the earlier camera-isolated masks.
+Usage records include mask_version and keep_cross_camera to distinguish runs.
+
+IMPORTANT: with 3 latent frames per camera and 1 conditioning frame, S3 spatial
+retains all video keys once cross-camera keys are kept. It is dense-equivalent.
+Adaptive selection can therefore fall back to that dense candidate; high task
+success in this case is NOT evidence of sparse attention preserving performance.
+Use S1 for a non-dense spatial candidate in this geometry. S3 can be a recovery
+control; do not silently remove its dense candidate or force a temporal choice.
+Logs record selected_heads, sparsified_heads, selected_video_key_fraction and
+candidate video_key_fractions. These are mask connection counts, not kernel
+timings or end-to-end speedups. More retained keys reduce theoretical savings.
 Default spatial_frames=1, temporal_radius=1, sample_rows=24, query_chunk=128,
 sparse_seed=0, dense_steps=0, dense_layers=0. This is correctness-first and retains
 dense computation; it implements no sparse CUDA kernel and claims no speedup.
 Probe is unset, fast_joint and compile disabled, deploy dtype bf16.
 CPU numerical checks run before rollout. Final audit requires all manifest shards
-to finish with rc=0 and their full requested episode counts, plus nonempty actual
-SVG output replacements. A partial report is not accepted as a complete run.
+to finish with rc=0 and their full requested episode counts, plus nonempty
+replacement audit records matching the requested cross-camera setting.
+Selected sparse heads require observed output changes. If no sparse heads are
+selected, DENSE_EQUIVALENT_SELECTION is printed instead of a sparse-success
+marker; tiny numerical differences do not make a full mask sparse.
+A partial report is not accepted as a complete run.
 
 Results: evaluate_results/robotwin_benchmark/svg_release_<job_id>/
   manifest.json, logs/, report.md, report.csv, summary.json
 Per-shard run_meta.json locations are in manifest.json jobs[].results_dir.
 Usage audit: runs/sparse_success/usage_<job_id>.jsonl
-Success markers: SPARSE_REPLACEMENT_AUDIT_OK and RELEASE_ALL_SHARDS_COMPLETE.
+Completion marker: RELEASE_ALL_SHARDS_COMPLETE.
+Intervention marker: SPARSE_REPLACEMENT_AUDIT_OK, or DENSE_EQUIVALENT_SELECTION
+when all selected masks are full. Inspect SELECTED_SPARSE_HEADS in mixed runs.
 Baseline main script: evaluate/robotwin_baseline_release.slurm
 Baseline results use dense_release_<job_id>; defaults and completion audit match.
