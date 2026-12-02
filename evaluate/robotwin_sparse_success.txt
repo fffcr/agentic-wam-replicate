@@ -43,6 +43,7 @@ Optional settings (use the SAME evaluation settings for the dense script):
   EVAL_PATHS=cluster
   SPARSE_SPATIAL_FRAMES=3 SPARSE_TEMPORAL_RADIUS=2  # SVG only, changes method
   SPARSE_KEEP_CROSS_CAMERA=1 # default: retain cross-camera keys; 0 reproduces old masks
+  SPARSE_JOINT_CAMERAS=1    # opt-in: apply sparse windows jointly across all cameras
 Do not set EVAL_SEED: benchmark assigns seed_base + shard index from the plan.
 No --array. Add --time=... to sbatch only after choosing an appropriate limit.
 
@@ -55,6 +56,18 @@ queries. Temporal radius is a spatial neighborhood in every latent frame,
 including the current frame, NOT a temporal frame radius.
 Set SPARSE_KEEP_CROSS_CAMERA=0 to reproduce the earlier camera-isolated masks.
 Usage records include mask_version and keep_cross_camera to distinguish runs.
+
+Joint-camera trial: SPARSE_JOINT_CAMERAS=1 selects mask version joint_camera_v3.
+Spatial S1 retains the full grid at the query's latent time in EVERY camera.
+Temporal R1 retains a clipped 3x3 neighborhood at the query's grid coordinates
+in EVERY camera and EVERY latent frame. All conditioning keys and originally
+permitted non-video keys are retained. Joint mode takes precedence over
+SPARSE_KEEP_CROSS_CAMERA; logs report effective keep_cross_camera=false.
+Cross-view grid coordinates are index-based and need not represent the same
+physical point. The experiment tests this mask choice without geometry matching.
+For 3 cameras, 3 latent frames, 1 conditioning frame and a 7x10 grid, S1 retains
+420/630 video keys per query. R1 retains 255.6/630 on average with edge clipping.
+Joint mode defaults to 0 so previous cross-camera-retention runs remain available.
 
 IMPORTANT: with 3 latent frames per camera and 1 conditioning frame, S3 spatial
 retains all video keys once cross-camera keys are kept. It is dense-equivalent.
@@ -80,7 +93,7 @@ A partial report is not accepted as a complete run.
 Results: evaluate_results/robotwin_benchmark/svg_release_<job_id>/
   manifest.json, logs/, report.md, report.csv, summary.json
 Per-shard run_meta.json locations are in manifest.json jobs[].results_dir.
-Usage audit: runs/sparse_success/usage_<job_id>.jsonl
+Usage audit: runs/sparse_success/usage_<job_id>.jsonl (includes joint_cameras)
 Completion marker: RELEASE_ALL_SHARDS_COMPLETE.
 Intervention marker: SPARSE_REPLACEMENT_AUDIT_OK, or DENSE_EQUIVALENT_SELECTION
 when all selected masks are full. Inspect SELECTED_SPARSE_HEADS in mixed runs.

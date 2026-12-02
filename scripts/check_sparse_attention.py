@@ -4,6 +4,7 @@ Run with --require-torch on the cluster; geometry-only checks also run without T
 """
 import argparse
 import importlib.util
+import itertools
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,33 @@ except ImportError:
 
 
 class GeometryTests(unittest.TestCase):
+    def test_joint_camera_masks(self):
+        q, spatial, temporal = sparse.video_masks(3, 3, 7, 10, 1, joint_cameras=True)
+        self.assertTrue(np.all(spatial.sum(1) == 420))
+        i = np.flatnonzero(q == 162)[0]
+        self.assertEqual(temporal[i].sum(), 210 + 3 * 2 * 9)
+        for camera in range(3):
+            self.assertTrue(spatial[i, camera * 210 + 162])
+            self.assertFalse(spatial[i, camera * 210 + 92])
+            self.assertTrue(temporal[i, camera * 210 + 92])
+            self.assertFalse(temporal[i, camera * 210 + 70])
+        conditioning = np.arange(630) // 70 % 3 == 0
+        self.assertTrue(spatial[:, conditioning].all())
+        self.assertTrue(temporal[:, conditioning].all())
+        _, _, excluded = sparse.video_masks(3, 3, 7, 10, 1, exclude_current=True,
+                                            joint_cameras=True)
+        self.assertEqual(excluded[i].sum(), 210 + 3 * 9)
+        for camera in range(3):
+            self.assertFalse(excluded[i, camera * 210 + 162])
+        _, full_spatial, _ = sparse.video_masks(3, 3, 7, 10, 1, spatial_frames=3,
+                                                joint_cameras=True)
+        self.assertTrue(full_spatial.all())
+        # Joint mode overrides the old cross-camera full-retention flag.
+        _, s, t = sparse.video_masks(3, 3, 7, 10, 1, keep_cross_camera=False,
+                                      joint_cameras=True)
+        self.assertTrue(np.array_equal(s, spatial))
+        self.assertTrue(np.array_equal(t, temporal))
+
     def test_actual_layout_and_radius(self):
         query, spatial, temporal = sparse.video_masks(3, 3, 7, 10, 1)
         self.assertEqual(spatial.shape, (420, 630))
@@ -112,12 +140,13 @@ class OutputTests(unittest.TestCase):
         dense = F.scaled_dot_product_attention(qh, kh, vh, attn_mask=mask).transpose(1, 2).flatten(-2)
         torch_state, numpy_state = torch.get_rng_state().clone(), np.random.get_state()
         with tempfile.TemporaryDirectory() as temporary:
-            for mode in ("spatial", "temporal", "adaptive"):
+            for joint, mode in itertools.product((False, True), ("spatial", "temporal", "adaptive")):
                 env = {"AGENTICWAM_SPARSE_ATTENTION": mode, "AGENTICWAM_ATTENTION_PROBE": "",
                        "AGENTICWAM_SPARSE_SAMPLE_ROWS": "1000", "AGENTICWAM_SPARSE_QUERY_CHUNK": "5",
                        "AGENTICWAM_SPARSE_SPATIAL_FRAMES": "1", "AGENTICWAM_SPARSE_TEMPORAL_RADIUS": "1",
                        "AGENTICWAM_SPARSE_TEMPORAL_EXCLUDE_CURRENT": "0",
                        "AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA": "1",
+                       "AGENTICWAM_SPARSE_JOINT_CAMERAS": str(int(joint)),
                        "AGENTICWAM_SPARSE_DENSE_STEPS": "0", "AGENTICWAM_SPARSE_DENSE_LAYERS": "0",
                        "AGENTICWAM_SPARSE_SEED": "0", "AGENTICWAM_SPARSE_LOG": str(Path(temporary)/"usage.jsonl")}
                 with patch.dict(os.environ, env), torch.no_grad():
@@ -144,7 +173,8 @@ class OutputTests(unittest.TestCase):
                     torch.testing.assert_close(actual, expected, atol=1e-10, rtol=1e-10)
                     self.assertGreater(float((actual-dense).abs().max()), 1e-5)
                     row = json.loads(Path(env["AGENTICWAM_SPARSE_LOG"]).read_text().splitlines()[-1])
-                    self.assertTrue(row["keep_cross_camera"])
+                    self.assertEqual(row["keep_cross_camera"], not joint)
+                    self.assertEqual(row["joint_cameras"], joint)
                     self.assertEqual(row["sparsified_heads"], batch * heads)
                     self.assertLess(row["selected_video_key_fraction"], 1.0)
                     unchanged = torch.ones(total, dtype=torch.bool)
@@ -162,6 +192,7 @@ class OutputTests(unittest.TestCase):
                "AGENTICWAM_SPARSE_TEMPORAL_RADIUS": "9", "AGENTICWAM_SPARSE_TEMPORAL_EXCLUDE_CURRENT": "0",
                "AGENTICWAM_SPARSE_DENSE_STEPS": "0", "AGENTICWAM_SPARSE_DENSE_LAYERS": "0",
                "AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA": "1",
+               "AGENTICWAM_SPARSE_JOINT_CAMERAS": "0",
                "AGENTICWAM_SPARSE_LOG": ""}
         with patch.dict(os.environ, env), torch.no_grad():
             callback = sparse.SparseVideoAttention(1, 3, 2, 2, 1, 0, "joint")
@@ -179,6 +210,7 @@ class OutputTests(unittest.TestCase):
                "AGENTICWAM_SPARSE_TEMPORAL_RADIUS": "0",
                "AGENTICWAM_SPARSE_TEMPORAL_EXCLUDE_CURRENT": "0",
                "AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA": "1",
+               "AGENTICWAM_SPARSE_JOINT_CAMERAS": "0",
                "AGENTICWAM_SPARSE_SAMPLE_ROWS": "1000", "AGENTICWAM_SPARSE_QUERY_CHUNK": "5",
                "AGENTICWAM_SPARSE_DENSE_STEPS": "0", "AGENTICWAM_SPARSE_DENSE_LAYERS": "0"}
         with tempfile.TemporaryDirectory() as temporary:

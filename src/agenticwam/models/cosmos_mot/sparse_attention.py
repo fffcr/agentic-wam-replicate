@@ -13,7 +13,8 @@ import numpy as np
 
 
 def video_masks(cameras, frames, height, width, conditioned, spatial_frames=1,
-                temporal_radius=1, exclude_current=False, keep_cross_camera=True):
+                temporal_radius=1, exclude_current=False, keep_cross_camera=True,
+                joint_cameras=False):
     """Return video-local future query indices and two [Q, video_keys] masks.
 
     Spatial is a centered temporal window of whole same-camera frames, clipped
@@ -23,6 +24,8 @@ def video_masks(cameras, frames, height, width, conditioned, spatial_frames=1,
     cross-camera keys are retained too: only same-camera future connections are
     sparsified. keep_cross_camera=False reproduces the earlier camera-isolated
     masks for ablation comparisons.
+    joint_cameras=True applies the time window / spatial neighborhood across
+    every camera and takes precedence over keep_cross_camera.
     """
     if min(cameras, frames, height, width) < 1 or not 0 <= conditioned <= frames:
         raise ValueError("Invalid video geometry")
@@ -35,14 +38,15 @@ def video_masks(cameras, frames, height, width, conditioned, spatial_frames=1,
     future = frame >= conditioned
     queries = p[future]
     same_camera = cam[queries, None] == cam
+    camera_scope = np.ones_like(same_camera) if joint_cameras else same_camera
     sink = np.broadcast_to(~future, (len(queries), len(p)))
-    spatial = sink | (same_camera & (np.abs(frame[queries, None] - frame) <= spatial_frames // 2))
-    temporal = same_camera & (np.abs(y[queries, None] - y) <= temporal_radius)
+    spatial = sink | (camera_scope & (np.abs(frame[queries, None] - frame) <= spatial_frames // 2))
+    temporal = camera_scope & (np.abs(y[queries, None] - y) <= temporal_radius)
     temporal &= np.abs(x[queries, None] - x) <= temporal_radius
     if exclude_current:
         temporal &= frame[queries, None] != frame
     temporal = sink | temporal
-    if keep_cross_camera:
+    if keep_cross_camera and not joint_cameras:
         spatial |= ~same_camera
         temporal |= ~same_camera
     return queries, spatial, temporal
@@ -79,10 +83,15 @@ class SparseVideoAttention:
         cross_camera = os.environ.get("AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA", "1")
         if cross_camera not in ("0", "1"):
             raise ValueError("AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA must be 0 or 1")
-        self.keep_cross_camera = cross_camera == "1"
+        joint_cameras = os.environ.get("AGENTICWAM_SPARSE_JOINT_CAMERAS", "0")
+        if joint_cameras not in ("0", "1"):
+            raise ValueError("AGENTICWAM_SPARSE_JOINT_CAMERAS must be 0 or 1")
+        self.joint_cameras = joint_cameras == "1"
+        self.keep_cross_camera = cross_camera == "1" and not self.joint_cameras
         self.queries, spatial, temporal = video_masks(
             cameras, frames, height, width, conditioned, self.spatial_frames,
-            self.temporal_radius, self.exclude_current, self.keep_cross_camera)
+            self.temporal_radius, self.exclude_current, self.keep_cross_camera,
+            self.joint_cameras)
         self.masks = {"spatial": spatial, "temporal": temporal}
         self.sample_rows = int(os.environ.get("AGENTICWAM_SPARSE_SAMPLE_ROWS", "24"))
         self.chunk = int(os.environ.get("AGENTICWAM_SPARSE_QUERY_CHUNK", "128"))
@@ -101,7 +110,8 @@ class SparseVideoAttention:
             output = Path(output)
             output.parent.mkdir(parents=True, exist_ok=True)
             row = dict(mode=self.mode, step=self.step, inference_path=self.path,
-                       mask_version="cross_camera_v2", keep_cross_camera=self.keep_cross_camera,
+                       mask_version="joint_camera_v3" if self.joint_cameras else "cross_camera_v2",
+                       joint_cameras=self.joint_cameras, keep_cross_camera=self.keep_cross_camera,
                        spatial_frames=self.spatial_frames, temporal_radius=self.temporal_radius,
                        temporal_exclude_current=self.exclude_current, **self.geometry, **record)
             with output.open("a", encoding="utf-8") as stream:

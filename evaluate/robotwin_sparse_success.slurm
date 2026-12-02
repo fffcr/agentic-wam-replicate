@@ -45,6 +45,11 @@ case "$AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA" in
     0|1) ;;
     *) echo 'SPARSE_KEEP_CROSS_CAMERA must be 0 or 1' >&2; exit 2 ;;
 esac
+export AGENTICWAM_SPARSE_JOINT_CAMERAS="${SPARSE_JOINT_CAMERAS:-0}"
+case "$AGENTICWAM_SPARSE_JOINT_CAMERAS" in
+    0|1) ;;
+    *) echo 'SPARSE_JOINT_CAMERAS must be 0 or 1' >&2; exit 2 ;;
+esac
 export AGENTICWAM_SPARSE_TEMPORAL_EXCLUDE_CURRENT=0
 export AGENTICWAM_SPARSE_SAMPLE_ROWS=24 AGENTICWAM_SPARSE_QUERY_CHUNK=128
 export AGENTICWAM_SPARSE_SEED=0 AGENTICWAM_SPARSE_DENSE_STEPS=0 AGENTICWAM_SPARSE_DENSE_LAYERS=0
@@ -82,8 +87,13 @@ if [ "$dry_run" = 1 ]; then args+=(--dry-run); fi
 # --launch-args must be last. Keep the original cluster Hydra path selection.
 args+=(--launch-args --extra "paths=${EVAL_PATHS:-cluster}" "EVALUATION.policy_name=$policy")
 echo "REPO=$repo SITE=$AGENTICWAM_HYBRID_SITE NAME=$name MODE=adaptive"
-echo "MASK_VERSION=cross_camera_v2 KEEP_CROSS_CAMERA=$AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA"
-if [ "$AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA" = 1 ]; then
+if [ "$AGENTICWAM_SPARSE_JOINT_CAMERAS" = 1 ]; then
+    echo 'MASK_VERSION=joint_camera_v3 JOINT_CAMERAS=1 KEEP_CROSS_CAMERA=0 (effective)'
+    echo 'Spatial time windows and temporal spatial neighborhoods apply across every camera.'
+else
+    echo "MASK_VERSION=cross_camera_v2 JOINT_CAMERAS=0 KEEP_CROSS_CAMERA=$AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA"
+fi
+if [ "$AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA" = 1 ] && [ "$AGENTICWAM_SPARSE_JOINT_CAMERAS" = 0 ]; then
     echo 'Cross-camera keys are retained. For 3 latent frames with 1 conditioned frame, S3 spatial is dense-equivalent.'
 fi
 echo "TASKS=$tasks PROTOCOLS=$protocols PLAN=$plan GPU=0 PER_GPU=1"
@@ -154,11 +164,14 @@ path = Path(os.environ['AGENTICWAM_SPARSE_LOG'])
 assert path.is_file(), 'Missing sparse usage audit'
 calls = changed = sparsified_heads = selected_heads = 0
 retained = 0.0
-keep_cross_camera = os.environ['AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA'] == '1'
+joint_cameras = os.environ['AGENTICWAM_SPARSE_JOINT_CAMERAS'] == '1'
+keep_cross_camera = os.environ['AGENTICWAM_SPARSE_KEEP_CROSS_CAMERA'] == '1' and not joint_cameras
+mask_version = 'joint_camera_v3' if joint_cameras else 'cross_camera_v2'
 for line in path.open():
     row = json.loads(line)
     assert row['mode'] == 'adaptive', row
-    assert row['mask_version'] == 'cross_camera_v2', 'Mixed or outdated mask audit'
+    assert row['mask_version'] == mask_version, 'Mixed or outdated mask audit'
+    assert row['joint_cameras'] == joint_cameras, 'Joint-camera policy mismatch'
     assert row['keep_cross_camera'] == keep_cross_camera, 'Cross-camera policy mismatch'
     if row.get('replaced_queries', 0):
         calls += 1
